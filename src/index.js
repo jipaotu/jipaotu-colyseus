@@ -1,7 +1,7 @@
-// 极跑兔·星能枪战 配对服务器 v234 (Colyseus) — Railway Trial 免费小服
-// v234 王者式配对: 团队竞技8人/点对点2人, 所有登录玩家可进, 房号只认号+模式(地图不同也同房, 房主地图为准);
-// 100人房(mode=100)仍王者/VIP门槛。服务端分队+房主开始广播go+开局锁房。
-// 门槛: 王者(胜场>=300) 免费进; VIP(充值档位>=1) 优先进; 其余拒绝(打机器人升级)
+// 极跑兔·星能枪战 配对服务器 v235 (Colyseus) — Railway Trial 免费小服
+// v235 配对加门槛: 团队竞技8人/点对点2人/100人房 全部王者(玩300)/VIP才能进, 服务端验token, 没到拒绝(not_king_or_vip)打人机升级;
+// 房号只认号+模式(地图不同也同房, 房主地图为准)。服务端分队+房主开始广播go+开局锁房。
+// 门槛: 王者(玩>=300次) 免费进; VIP(充值档位>=1) 优先进; 其余拒绝(打机器人升级)
 // 优先级: 至尊黑钻5 > 黑金4 > 白金3 > 黄金2 > 星钻VIP1 > 王者0
 // v233: wins/VIP 不再信客户端上报, 用登录 token 向 jipaotu.com/game-api/gun-rank 服务端核验。
 const http = require("http");
@@ -10,19 +10,19 @@ const { Server, Room } = require("colyseus");
 const { WebSocketTransport } = require("@colyseus/ws-transport");
 const { Schema, MapSchema, defineTypes } = require("@colyseus/schema");
 
-const KING_WINS = 300;
+const KING_PLAYS = 300; // v236 king = 300 matches played (win or lose)
 const MAX_CLIENTS = 100;
 
 class Player extends Schema {
   constructor() {
     super();
     this.account = ""; this.x = 0; this.y = 0; this.z = 0;
-    this.hp = 100; this.wins = 0; this.vipTier = 0; this.badge = ""; this.team = 0; this.host = false;
+    this.hp = 100; this.plays = 0; this.wins = 0; this.vipTier = 0; this.badge = ""; this.team = 0; this.host = false;
   }
 }
 defineTypes(Player, {
   account: "string", x: "number", y: "number", z: "number",
-  hp: "number", wins: "number", vipTier: "number", badge: "string", team: "number", host: "boolean",
+  hp: "number", plays: "number", wins: "number", vipTier: "number", badge: "string", team: "number", host: "boolean",
 });
 
 class GunState extends Schema {
@@ -30,9 +30,9 @@ class GunState extends Schema {
 }
 defineTypes(GunState, { players: { map: Player }, roomCode: "string", map: "string", mode: "string", started: "boolean" });
 
-function badgeFor(wins, vipTier) {
+function badgeFor(plays, vipTier) {
   const vip = ["", "💎星钻VIP", "💎黄金VIP", "💎白金VIP", "💎黑金VIP", "💎至尊黑钻"][vipTier] || "";
-  const king = wins >= KING_WINS ? "👑王者" : "";
+  const king = plays >= KING_PLAYS ? "👑王者" : "";
   return [king, vip].filter(Boolean).join(" ");
 }
 
@@ -80,7 +80,7 @@ class Gun100Room extends Room {
     });
   }
 
-  // 门槛校验: 王者或VIP才能进100人房 (v233 服务端核验, 不信客户端上报)
+  // 门槛校验: 王者或VIP才能进真人配对/100人房 (v235 全模式门槛, 服务端核验, 不信客户端上报)
   async onAuth(client, options) {
     const token = String(options.token || "");
     if (!token) throw new Error("not_king_or_vip");
@@ -94,18 +94,18 @@ class Gun100Room extends Room {
       j = await r.json().catch(() => null);
     } catch (e) { throw new Error("verify_unavailable"); }
     if (!j || !j.ok) throw new Error("not_king_or_vip");
-    const wins = Number(j.wins) || 0;
+    const plays = Number(j.plays != null ? j.plays : j.wins) || 0; // legacy wins fallback
     const vipTier = Math.max(0, Math.min(5, Number(j.vip) || 0));
     const mode = ["team", "duel", "100"].includes(options.mode) ? options.mode : "team";
-    if (mode === "100" && wins < KING_WINS && vipTier < 1) throw new Error("not_king_or_vip");
-    return { wins, vipTier, priority: vipTier, account: String(j.username || options.account || "guest") };
+    if (plays < KING_PLAYS && vipTier < 1) throw new Error("not_king_or_vip"); // v235 team/duel/100 全加门槛
+    return { plays, wins: plays, vipTier, priority: vipTier, account: String(j.username || options.account || "guest") };
   }
 
   onJoin(client, options, auth) {
     const p = new Player();
     p.account = String(auth.account || options.account || "guest").slice(0, 32);
-    p.wins = auth.wins; p.vipTier = auth.vipTier;
-    p.badge = badgeFor(auth.wins, auth.vipTier);
+    p.plays = auth.plays; p.wins = auth.plays; p.vipTier = auth.vipTier;
+    p.badge = badgeFor(auth.plays, auth.vipTier);
     let t1 = 0, t2 = 0;
     this.state.players.forEach((pl) => { if (pl.team === 1) t1++; else if (pl.team === 2) t2++; });
     p.team = t1 <= t2 ? 1 : 2; // 服务端分队, 两队均衡
@@ -125,8 +125,8 @@ class Gun100Room extends Room {
 }
 
 const app = express();
-app.get("/health", (req, res) => res.json({ ok: true, service: "jipaotu-colyseus-match", version: "v234", modes: { team: 8, duel: 2, "100": MAX_CLIENTS }, kingWins: KING_WINS }));
-app.get("/", (req, res) => res.json({ ok: true, rooms: ["gun100"], threshold: "king(300 wins) or VIP" }));
+app.get("/health", (req, res) => res.json({ ok: true, service: "jipaotu-colyseus-match", version: "v236", modes: { team: 8, duel: 2, "100": MAX_CLIENTS }, kingPlays: KING_PLAYS, kingWins: KING_PLAYS }));
+app.get("/", (req, res) => res.json({ ok: true, rooms: ["gun100"], threshold: "king(300 matches played) or VIP for team/duel/100" }));
 
 const server = http.createServer(app);
 const gameServer = new Server({ transport: new WebSocketTransport({ server }) });

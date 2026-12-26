@@ -1,4 +1,4 @@
-// 极跑兔·星能枪战 配对服务器 v235 (Colyseus) — Railway Trial 免费小服
+// 极跑兔·星能枪战 配对服务器 v250 (Colyseus) — Railway Trial 免费小服
 // v235 配对加门槛: 团队竞技8人/点对点2人/100人房 全部王者(玩300)/VIP才能进, 服务端验token, 没到拒绝(not_king_or_vip)打人机升级;
 // 房号只认号+模式(地图不同也同房, 房主地图为准)。服务端分队+房主开始广播go+开局锁房。
 // 门槛: 王者(玩>=300次) 免费进; VIP(充值档位>=1) 优先进; 其余拒绝(打机器人升级)
@@ -17,7 +17,7 @@ class Player extends Schema {
   constructor() {
     super();
     this.account = ""; this.x = 0; this.y = 0; this.z = 0;
-    this.hp = 100; this.plays = 0; this.wins = 0; this.vipTier = 0; this.badge = ""; this.team = 0; this.host = false;
+    this.hp = 100; this.deadAt = 0; this.plays = 0; this.wins = 0; this.vipTier = 0; this.badge = ""; this.team = 0; this.host = false;
   }
 }
 defineTypes(Player, {
@@ -48,7 +48,7 @@ class Gun100Room extends Room {
 
     this.onMessage("move", (client, msg) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || !msg) return;
+      if (!p || !msg) return; if(msg.al===0&&p.hp>0){p.hp=0;p.deadAt=Date.now();}else if(msg.al&&p.hp<=0&&Date.now()-(p.deadAt||0)>1800){p.hp=100;p.deadAt=0;}
       const clamp = (v) => Math.max(-500, Math.min(500, Number(v) || 0));
       // anti-teleport: at most 6 units per move message
       const step = (cur, v) => cur + Math.max(-6, Math.min(6, clamp(v) - cur));
@@ -67,16 +67,16 @@ class Gun100Room extends Room {
     this.onMessage("hit", (client, msg) => {
       const target = msg && this.state.players.get(String(msg.targetId || ""));
       const me = this.state.players.get(client.sessionId);
-      if (!target || !me || target === me || target.hp <= 0 || me.hp <= 0) return;
+      if(me&&me.hp<=0&&Date.now()-(me.deadAt||0)>1800){me.hp=100;me.deadAt=0;} if(target&&target.hp<=0&&Date.now()-(target.deadAt||0)>1800){target.hp=100;target.deadAt=0;} if (!target || !me || target === me || target.hp <= 0 || me.hp <= 0) return;
       if (target.team && me.team && target.team === me.team) return; // 不打队友
       const now = Date.now();
-      if (now - (lastHit.get(client.sessionId) || 0) < 120) return; // fire-rate cap
-      const dist = Math.hypot(target.x - me.x, target.z - me.z);
-      if (dist > 80) return; // out of range
+      if (now - (lastHit.get(client.sessionId) || 0) < 50) return; // fire-rate cap
+      const dist = Math.hypot(target.x - me.x, target.y - me.y);
+      if (dist > 34) return; // out of range
       lastHit.set(client.sessionId, now);
-      const dmg = Math.max(1, Math.min(50, Number(msg.dmg) || 10));
-      target.hp = Math.max(0, target.hp - dmg);
-      this.broadcast("hit", { from: client.sessionId, targetId: msg.targetId, hp: target.hp });
+      const dmg = Math.max(1, Math.min(90, Number(msg.dmg) || 10));
+      target.hp = Math.max(0, target.hp - dmg); if(target.hp<=0)target.deadAt=Date.now();
+      this.broadcast("hit", { from: client.sessionId, targetId: msg.targetId, hp: target.hp, dmg });
     });
   }
 
@@ -108,7 +108,7 @@ class Gun100Room extends Room {
     p.badge = badgeFor(auth.plays, auth.vipTier);
     let t1 = 0, t2 = 0;
     this.state.players.forEach((pl) => { if (pl.team === 1) t1++; else if (pl.team === 2) t2++; });
-    p.team = t1 <= t2 ? 1 : 2; // 服务端分队, 两队均衡
+    p.team = t1 <= t2 ? 1 : 2; p.x=p.team===1?2.5:23.5;p.y=9;p.z=p.team===1?0:Math.PI;p.deadAt=0; // 服务端分队, 两队均衡
     p.host = this.state.players.size === 0;
     this.state.players.set(client.sessionId, p);
     console.log(`join ${p.account} ${p.badge} room=${this.roomId} code=${this.state.roomCode} count=${this.clients.length}/${MAX_CLIENTS}`);
@@ -125,7 +125,7 @@ class Gun100Room extends Room {
 }
 
 const app = express();
-app.get("/health", (req, res) => res.json({ ok: true, service: "jipaotu-colyseus-match", version: "v236", modes: { team: 8, duel: 2, "100": MAX_CLIENTS }, kingPlays: KING_PLAYS, kingWins: KING_PLAYS }));
+app.get("/health", (req, res) => res.json({ ok: true, service: "jipaotu-colyseus-match", version: "v250", modes: { team: 8, duel: 2, "100": MAX_CLIENTS }, kingPlays: KING_PLAYS, kingWins: KING_PLAYS }));
 app.get("/", (req, res) => res.json({ ok: true, rooms: ["gun100"], threshold: "king(300 matches played) or VIP for team/duel/100" }));
 
 const server = http.createServer(app);
